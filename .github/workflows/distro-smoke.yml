@@ -59,6 +59,14 @@ jobs:
           docker run --rm -e QUENCH_TEST_BOOTSTRAP_CONTAINER=1 -v "$PWD:/repo:ro" -w /repo "$IMAGE" \
             bash tests/system-updates-bootstrap-integration.sh
 
+      - name: Test real sudo and streamed startup in a disposable Debian container
+        if: startsWith(matrix.image, 'debian:')
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -e QUENCH_TEST_PRIVILEGE_CONTAINER=1 -v "$PWD:/repo:ro" -w /repo "$IMAGE" \
+            sh -c 'apt-get update && apt-get install -y bash python3 sudo passwd && bash tests/privilege-integration.sh'
+
       - name: Test real account rename in a disposable Debian container
         if: startsWith(matrix.image, 'debian:')
         env:

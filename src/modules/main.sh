@@ -271,11 +271,16 @@ main_menu() {
     done
 }
 
-# 测试模式只加载函数，不启动菜单或后台任务。
-if [ "${QUENCH_TEST_MODE:-0}" = "1" ]; then
-    # shellcheck disable=SC2317 # exit fallback is used when the script is executed instead of sourced
-    return 0 2>/dev/null || exit 0
-fi
+quench_main() {
+case "${1:-}" in
+    --help|-h|help|--version|-v) : ;;
+    *)
+        if [ "$EUID" -ne 0 ]; then
+            quench_elevate "$@"
+            return $?
+        fi
+        ;;
+esac
 
 # 安装兜底清理：Ctrl+C / kill 时删掉登记过的临时文件。
 # 放在 CLI 分发之前，命令行入口同样受保护。
@@ -425,3 +430,12 @@ trap ui_invalidate_dimensions WINCH
 # 后台检测新版本（不阻塞主菜单）
 self_check_update &
 main_menu
+}
+
+# Test mode only loads functions. Keep startup at EOF so a privilege error does
+# not close a still-downloading process substitution in the middle of the file.
+if [ "${QUENCH_TEST_MODE:-0}" = "1" ]; then
+    # shellcheck disable=SC2317 # exit fallback is used when executed, not sourced
+    return 0 2>/dev/null || exit 0
+fi
+quench_main "$@"

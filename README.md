@@ -1,4 +1,4 @@
-# Quench — VPS 初始化与管理工具 V0.1.17
+# Quench — VPS 初始化与管理工具 V0.1.18
 
 > 首次开荒 · 用户与 SSH · Fail2ban · Firewall · BBR/FQ · DNS · Caddy 网站入口 · 系统与服务管理
 
@@ -23,29 +23,33 @@ Quench 面向自行维护 Linux VPS 的用户，把首次初始化、安全接�
 bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/heads/main/vps-quench.sh)
 ```
 
+从普通管理员账号的交互终端启动时，Quench 会自动调用 `sudo`，需要认证时由 sudo 提示输入当前账号密码；已有免密 sudo 授权则直接继续。程序以 root 权限运行并保留原登录账号身份，不修改 sudo 授权、root 密码或 SSH 登录策略。root 启动、`--help` 和 `--version` 不触发提权。
+
+本地脚本直接重新执行；通过上述 `/dev/fd` 在线入口启动时，待脚本完整加载后下载锁定到仓库提交且通过 SHA256/语法校验的私有副本，再交给 sudo，避免提示执行已经失效的 `sudo bash /dev/fd/63`。副本版本变化时单独确认，退出后清理临时文件。下载/校验失败、账号无 sudo 权限或无交互终端时停止并给出提示；没有 sudo 的系统请使用 root 控制台或先 `su -`。不支持用 `curl | bash` 的非交互输入自动提权，请使用上面的进程替换入口。
+
 ### 离线安装包
 
 适合不能访问 GitHub 的中国内地 VPS。先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.17/quench-offline-V0.1.17.tar.gz
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.17/quench-offline-V0.1.17.tar.gz.sha256
-sha256sum -c quench-offline-V0.1.17.tar.gz.sha256
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.18/quench-offline-V0.1.18.tar.gz
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.18/quench-offline-V0.1.18.tar.gz.sha256
+sha256sum -c quench-offline-V0.1.18.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp quench-offline-V0.1.17.tar.gz* root@你的VPS地址:/root/
+scp quench-offline-V0.1.18.tar.gz* root@你的VPS地址:/root/
 ```
 
 登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c quench-offline-V0.1.17.tar.gz.sha256
-tar -xzf quench-offline-V0.1.17.tar.gz
-cd quench-offline-V0.1.17
+sha256sum -c quench-offline-V0.1.18.tar.gz.sha256
+tar -xzf quench-offline-V0.1.18.tar.gz
+cd quench-offline-V0.1.18
 bash install.sh
 v
 ```
@@ -115,7 +119,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
  ╚══▀▀═╝  ╚═════╝ ╚══════╝╚═╝  ╚═══╝ ╚═════╝╚═╝  ╚═╝
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.17  ·  Boyang
+  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.18  ·  Boyang
 ────────────────────────────────────────────────────────────────
   SSH · BBR · DNS · Caddy · Firewall · NFT · Docker
 
@@ -764,6 +768,7 @@ BBR、FQ、tc 与 initcwnd 由 `src/modules/bbr.sh` 管理；`src/modules/bbr-me
 
 | 版本 | Quench 主要变更 |
 |------|----------------|
+| **V0.1.18** | 普通管理员交互启动自动通过 sudo 提权，保留原登录身份和会话信息；在线入口完整加载后下载校验副本续接，修复无效 `/dev/fd/63` 提示及提前退出导致的下载写入错误；新增提权边界和真实 sudo/终端输入测试。 |
 | **V0.1.17** | 用户改名同步 cloud-init `chpasswd.users[].name`，密码、其他账号和格式保持原样；支持标准实例目录链接并复核真实目标；增加 YAML 结构、敏感内容保护、外部修改和失败恢复测试。 |
 | **V0.1.16** | 自动安全更新兼容禁用模板中的 `Unattended-Upgrade "0";` 根节点赋值，确认后备份接管；单独根节点赋值及混有其他策略的文件保留；补充识别边界、失败恢复与真实 APT 候选配置测试。 |
 | **V0.1.15** | 修复用户改名将 cloud-init LVM 扩容设备路径误判为旧用户名的问题，磁盘配置保持原样；公钥缺失、为空或校验失败时提示目标账号、路径和处理入口；新增真实公钥解析及改名回归测试。 |

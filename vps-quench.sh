@@ -2,7 +2,7 @@
 # 由 build.sh 从 src/ 生成；请修改模块源码后重新构建发行脚本。
 
 # ============================================================
-#  Quench V0.1.17 — VPS 初始化与管理工具
+#  Quench V0.1.18 — VPS 初始化与管理工具
 #  作者：Boyang
 #
 #  项目说明：
@@ -13,6 +13,7 @@
 #  - 提供受控的系统/软件包更新与独立 Debian 大版本升级向导（不自动重启）
 #
 #  发布版本：
+#  V0.1.18: 交互启动自动通过 sudo 提权并保留原登录身份；在线入口完整加载后下载校验副本再续接，避免无效 /dev/fd 提示与提前退出导致的 curl 写入错误；补充提权与真实终端集成测试。
 #  V0.1.17: 用户改名支持 cloud-init chpasswd.users[].name，同步用户名并保留密码与原格式；支持标准实例目录链接且复核真实目标；补充脱敏、冲突、外部修改与失败恢复测试。
 #  V0.1.16: 自动安全更新兼容禁用模板中的 Unattended-Upgrade 根节点零值，确认后按原流程备份接管；单独根节点赋值及混合策略仍保留；补充识别、恢复与真实 APT 候选配置测试。
 #  V0.1.15: 修复用户改名将 cloud-init LVM 扩容设备路径误判为旧用户名的问题，保留磁盘配置；公钥缺失、为空或校验失败时给出明确修复入口；补充真实公钥解析及改名回归测试。
@@ -622,7 +623,7 @@ vis_len() {
 BOX_W=64
 UI_COMPACT=0
 APP_UI_TITLE="VPS INIT/MANAGEMENT TOOLS"
-APP_VERSION="V0.1.17"
+APP_VERSION="V0.1.18"
 APP_AUTHOR="Boyang"
 
 # 一屏菜单会调用本函数约 20 次。原来每次都 fork 一个 grep 判断格式、
@@ -981,15 +982,8 @@ svc_daemon_reload() {
     command -v systemctl &>/dev/null && systemctl daemon-reload 2>/dev/null || true
 }
 
-# ── 权限检查 ──────────────────────────────────────────────
-case "${1:-}" in
-    --help|-h|help|--version|-v) QUENCH_NO_ROOT_NEEDED=1 ;;
-    *) QUENCH_NO_ROOT_NEEDED=0 ;;
-esac
-if [ "$EUID" -ne 0 ] && [ "${QUENCH_TEST_MODE:-0}" != "1" ] && [ "$QUENCH_NO_ROOT_NEEDED" != "1" ]; then
-    echo -e "${RED}[ERROR]${NC} 请使用 root 权限运行：sudo bash $0"
-    exit 1
-fi
+# Privilege handling runs after the complete script has loaded (main.sh).
+# Exiting here truncates process-substitution downloads and produces curl (23).
 
 # ── 通用工具函数 ──────────────────────────────────────────
 # sshd -T 每次都要解析整份配置，是主菜单最贵的一次 fork，而一屏要问三次
@@ -20484,6 +20478,60 @@ self_manage_menu() {
         esac
     done
 }
+# ── Interactive sudo handoff; never enable root SSH or change sudo policy ──
+quench_elevate_terminal() { [ -t 0 ] && [ -t 1 ]; }
+
+quench_elevate() (
+    local SOURCE WORK="" STREAM=no VERSION RC=0
+    umask 077
+    quench_elevate_terminal || {
+        error "需要 root 权限；自动 sudo 仅用于交互终端。请先 sudo -i，再运行 Quench。" >&2
+        return 1
+    }
+    command -v sudo >/dev/null 2>&1 || {
+        error "当前账号不是 root，且系统没有 sudo；请使用 root 控制台或 su - 后运行 Quench。" >&2
+        return 1
+    }
+    trap '[ -z "$WORK" ] || rm -rf -- "$WORK"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    SOURCE=$(self_resolve_script_source "$0" 2>/dev/null || true)
+    if [ -z "$SOURCE" ]; then
+        STREAM=yes
+        info "检测到在线/流式启动；正在下载并校验完整脚本，再通过 sudo 继续"
+        WORK=$(mktemp -d /tmp/quench-elevate.XXXXXX) || return 1
+        # Keep downloader temporaries under this private directory for cleanup.
+        SOURCE="$WORK/vps-quench.sh"
+        TMPDIR="$WORK" self_fetch_script "$SOURCE" || { error "提权副本下载或校验失败，未启动 root 脚本" >&2; return 1; }
+        VERSION=$(awk -F'"' '/^APP_VERSION="/ {print $2; exit}' "$SOURCE")
+        if [ "$VERSION" != "$APP_VERSION" ]; then
+            confirm_change_preview "提权副本版本发生变化" \
+                "当前运行 ${APP_VERSION}，校验后的仓库版本为 ${VERSION}；确认后使用该版本继续" || return 1
+        fi
+    fi
+    info "将通过 sudo 以 root 权限继续；如有提示，请输入当前账号密码（输入时不回显）"
+    # Arguments are positional, never interpolated into shell code. sudo sets
+    # SUDO_USER itself; preserve only session context needed by SSH/tmux guards.
+    # -p ignores user Bash startup files/functions. Do not use sudo -E or -S.
+    sudo -H -u root -- bash -p -c '
+        [ "$EUID" -eq 0 ] || { echo "sudo 未取得 root 权限" >&2; exit 1; }
+        export SSH_CONNECTION="$1" SSH_TTY="$2" TMUX="$3" STY="$4"
+        unset BASH_ENV ENV
+        export QUENCH_TEST_MODE=0
+        stream=$5; source_file=$6; shift 6
+        if [ "$stream" = yes ]; then
+            # Open after sudo closes inherited fds. Keep stdin on the terminal.
+            # A stream identity also prevents tmux/self-install from retaining
+            # a path that the unprivileged parent will clean up on exit.
+            exec bash /dev/fd/3 "$@" 3<"$source_file"
+        fi
+        exec bash -- "$source_file" "$@"
+    ' quench-sudo "${SSH_CONNECTION:-}" "${SSH_TTY:-}" "${TMUX:-}" "${STY:-}" "$STREAM" "$SOURCE" "$@" || RC=$?
+    if [ "$RC" -ne 0 ]; then
+        error "sudo 或 Quench 未完成（退出码 ${RC}）；若 sudo 被拒绝，请核对账号权限。" >&2
+    fi
+    return "$RC"
+)
 # ══════════════════════════════════════════════════════════
 #  Quench 四层端口转发（线路机 → 落地机）
 # ══════════════════════════════════════════════════════════
@@ -22482,11 +22530,16 @@ main_menu() {
     done
 }
 
-# 测试模式只加载函数，不启动菜单或后台任务。
-if [ "${QUENCH_TEST_MODE:-0}" = "1" ]; then
-    # shellcheck disable=SC2317 # exit fallback is used when the script is executed instead of sourced
-    return 0 2>/dev/null || exit 0
-fi
+quench_main() {
+case "${1:-}" in
+    --help|-h|help|--version|-v) : ;;
+    *)
+        if [ "$EUID" -ne 0 ]; then
+            quench_elevate "$@"
+            return $?
+        fi
+        ;;
+esac
 
 # 安装兜底清理：Ctrl+C / kill 时删掉登记过的临时文件。
 # 放在 CLI 分发之前，命令行入口同样受保护。
@@ -22636,3 +22689,12 @@ trap ui_invalidate_dimensions WINCH
 # 后台检测新版本（不阻塞主菜单）
 self_check_update &
 main_menu
+}
+
+# Test mode only loads functions. Keep startup at EOF so a privilege error does
+# not close a still-downloading process substitution in the middle of the file.
+if [ "${QUENCH_TEST_MODE:-0}" = "1" ]; then
+    # shellcheck disable=SC2317 # exit fallback is used when executed, not sourced
+    return 0 2>/dev/null || exit 0
+fi
+quench_main "$@"

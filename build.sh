@@ -31,6 +31,7 @@ PARTS=(
     src/modules/software.sh
     src/modules/docker.sh
     src/modules/self-update.sh
+    src/lib/privilege.sh
     src/modules/nft.sh
     src/modules/main.sh
 )

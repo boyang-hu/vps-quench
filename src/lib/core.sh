@@ -2,7 +2,7 @@
 # 由 build.sh 从 src/ 生成；请修改模块源码后重新构建发行脚本。
 
 # ============================================================
-#  Quench V0.1.17 — VPS 初始化与管理工具
+#  Quench V0.1.18 — VPS 初始化与管理工具
 #  作者：Boyang
 #
 #  项目说明：
@@ -13,6 +13,7 @@
 #  - 提供受控的系统/软件包更新与独立 Debian 大版本升级向导（不自动重启）
 #
 #  发布版本：
+#  V0.1.18: 交互启动自动通过 sudo 提权并保留原登录身份；在线入口完整加载后下载校验副本再续接，避免无效 /dev/fd 提示与提前退出导致的 curl 写入错误；补充提权与真实终端集成测试。
 #  V0.1.17: 用户改名支持 cloud-init chpasswd.users[].name，同步用户名并保留密码与原格式；支持标准实例目录链接且复核真实目标；补充脱敏、冲突、外部修改与失败恢复测试。
 #  V0.1.16: 自动安全更新兼容禁用模板中的 Unattended-Upgrade 根节点零值，确认后按原流程备份接管；单独根节点赋值及混合策略仍保留；补充识别、恢复与真实 APT 候选配置测试。
 #  V0.1.15: 修复用户改名将 cloud-init LVM 扩容设备路径误判为旧用户名的问题，保留磁盘配置；公钥缺失、为空或校验失败时给出明确修复入口；补充真实公钥解析及改名回归测试。
@@ -622,7 +623,7 @@ vis_len() {
 BOX_W=64
 UI_COMPACT=0
 APP_UI_TITLE="VPS INIT/MANAGEMENT TOOLS"
-APP_VERSION="V0.1.17"
+APP_VERSION="V0.1.18"
 APP_AUTHOR="Boyang"
 
 # 一屏菜单会调用本函数约 20 次。原来每次都 fork 一个 grep 判断格式、
@@ -981,15 +982,8 @@ svc_daemon_reload() {
     command -v systemctl &>/dev/null && systemctl daemon-reload 2>/dev/null || true
 }
 
-# ── 权限检查 ──────────────────────────────────────────────
-case "${1:-}" in
-    --help|-h|help|--version|-v) QUENCH_NO_ROOT_NEEDED=1 ;;
-    *) QUENCH_NO_ROOT_NEEDED=0 ;;
-esac
-if [ "$EUID" -ne 0 ] && [ "${QUENCH_TEST_MODE:-0}" != "1" ] && [ "$QUENCH_NO_ROOT_NEEDED" != "1" ]; then
-    echo -e "${RED}[ERROR]${NC} 请使用 root 权限运行：sudo bash $0"
-    exit 1
-fi
+# Privilege handling runs after the complete script has loaded (main.sh).
+# Exiting here truncates process-substitution downloads and produces curl (23).
 
 # ── 通用工具函数 ──────────────────────────────────────────
 # sshd -T 每次都要解析整份配置，是主菜单最贵的一次 fork，而一屏要问三次
