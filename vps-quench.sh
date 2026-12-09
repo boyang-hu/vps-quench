@@ -2,7 +2,7 @@
 # 由 build.sh 从 src/ 生成；请修改模块源码后重新构建发行脚本。
 
 # ============================================================
-#  Quench V0.1.18 — VPS 初始化与管理工具
+#  Quench V0.1.19 — VPS 初始化与管理工具
 #  作者：Boyang
 #
 #  项目说明：
@@ -13,6 +13,7 @@
 #  - 提供受控的系统/软件包更新与独立 Debian 大版本升级向导（不自动重启）
 #
 #  发布版本：
+#  V0.1.19: 新增只读 TCP 参数演练与 sysctl 配置来源/冲突报告；常用软件安装逐包核验，APT 健康检查通过后可确认仅重试未安装项一次；保留现有实测调优与 TCP 参数。
 #  V0.1.18: 交互启动自动通过 sudo 提权并保留原登录身份；在线入口完整加载后下载校验副本再续接，避免无效 /dev/fd 提示与提前退出导致的 curl 写入错误；补充提权与真实终端集成测试。
 #  V0.1.17: 用户改名支持 cloud-init chpasswd.users[].name，同步用户名并保留密码与原格式；支持标准实例目录链接且复核真实目标；补充脱敏、冲突、外部修改与失败恢复测试。
 #  V0.1.16: 自动安全更新兼容禁用模板中的 Unattended-Upgrade 根节点零值，确认后按原流程备份接管；单独根节点赋值及混合策略仍保留；补充识别、恢复与真实 APT 候选配置测试。
@@ -623,7 +624,7 @@ vis_len() {
 BOX_W=64
 UI_COMPACT=0
 APP_UI_TITLE="VPS INIT/MANAGEMENT TOOLS"
-APP_VERSION="V0.1.18"
+APP_VERSION="V0.1.19"
 APP_AUTHOR="Boyang"
 
 # 一屏菜单会调用本函数约 20 次。原来每次都 fork 一个 grep 判断格式、
@@ -8046,9 +8047,10 @@ bbr_diagnose() {
 }
 
 bbr_menu() {
-    # 进入时检测一次 sysctl 写入权限
+    # Menu entry must stay read-only for the preview/diagnostic actions.
+    # Mutating actions run their own dependency and write-permission preflight.
     local _BBR_NO_SYSCTL=0
-    if ! ensure_sysctl || ! has_sysctl_write; then
+    if ! command -v sysctl >/dev/null 2>&1 || [ ! -w /proc/sys/net/ipv4/tcp_fin_timeout ]; then
         _BBR_NO_SYSCTL=1
     fi
     # 进入菜单是只读动作：只提示运行值与保存值不一致，恢复由用户在 tc 子菜单明确触发。
@@ -8060,10 +8062,8 @@ bbr_menu() {
         bbr_print_status
         if [ "$_BBR_NO_SYSCTL" -eq 1 ]; then
             echo ""
-            echo -e "  ${RED}${BOLD}⚠ 当前环境无 sysctl 写入权限${NC}"
-            echo -e "  ${DIM}检测为无特权容器（unprivileged container）${NC}"
-            echo -e "  ${DIM}sysctl 参数由宿主机控制，无法在容器内修改${NC}"
-            echo -e "  ${DIM}请联系 VPS 提供商开启 sysctl 权限，或使用 KVM/独立VPS${NC}"
+            echo -e "  ${YELLOW}${BOLD}⚠ 未检测到可写的 sysctl 接口或缺少 sysctl 工具${NC}"
+            echo -e "  ${DIM}仍可进行只读演练/冲突检查；实际修改时将单独预检${NC}"
         fi
         echo ""
         menu_div
@@ -8076,6 +8076,7 @@ bbr_menu() {
         menu_group "高级参数设置（不测速）"
         menu_pair "2" "手填带宽 / RTT 计算" "3" "手动配置"
         menu_item "p" "场景预设  ${DIM}不代表实测最优${NC}"
+        menu_item "e" "参数演练  ${DIM}只看方案与差异，不测速、不修改${NC}"
         echo ""
         menu_group "独立整形与路由"
         menu_pair "4" "tc 出口整形" "5" "initcwnd 设置"
@@ -8083,17 +8084,20 @@ bbr_menu() {
         menu_group "维护"
         menu_pair "6" "备份网络配置" "7" "还原时间戳备份"
         menu_item "8" "网络性能诊断"
+        menu_item "c" "sysctl 配置来源与冲突（只读）"
         menu_item "9" "恢复首次调优前状态" "$YELLOW"
         menu_pair "0" "返回主菜单" "00" "退出脚本" "$RED" "$RED"
         menu_div
         echo ""
-        read -rp "$(ui_prompt '选择操作 [b / v / p / 0-9]: ')" CH
+        read -rp "$(ui_prompt '选择操作 [b / v / p / e / c / 0-9]: ')" CH
 
         case "$CH" in
             b|B) bbr_enable_core ;;
             1) bbr_measure_menu tune ;;
             v|V) bbr_measure_menu verify ;;
             p|P) bbr_smart_wizard ;;
+            e|E) bbr_plan_menu ;;
+            c|C) bbr_conflicts_menu ;;
             2) bbr_menu_auto ;;
             3) bbr_menu_manual ;;
             4) bbr_menu_tc ;;
@@ -9162,6 +9166,151 @@ bbr_measure_menu() {
     echo "  会连接所选对端或公共节点；公共节点将看到本机 IP。"
     bbr_measure_yes "确认按上述方案开始？(Y/n):" y || return 0
     bbr_measure_session "$MODE" "$HOST" "$PORT" "$FAMILY" "$NOMINAL" "$RTT" "$ROLE" "$CORE" "$SHAPE"
+}
+# Read-only helpers: no dependency installation, sysctl writes or network tests.
+bbr_plan_render() {
+    local BW="$1" RTT="$2" MEM="$3" ROLE="$4" CONFIG KEY VALUE CURRENT LABEL
+    CONFIG=$(bbr_measure_generate_config "$BW" "$RTT" "$MEM" "$ROLE") || return 1
+    printf '\nTCP 参数演练：%s Mbps · RTT 估计 %s ms · 内存 %s MiB · %s\n' "$BW" "$RTT" "$MEM" "$ROLE"
+    printf '输入带宽与 RTT 是假设值；本次不测速、不修改参数、队列、IPv6 或转发。\n'
+    printf '此预览仅覆盖实测向导的 sysctl 参数部分，不代表 BBR/FQ、初始窗口或整形方案。\n\n'
+    while IFS='=' read -r KEY VALUE; do
+        KEY=$(printf '%s' "$KEY" | awk '{$1=$1;print}')
+        case "$KEY" in ''|\#*) continue ;; esac
+        VALUE=$(printf '%s' "$VALUE" | awk '{$1=$1;print}')
+        if CURRENT=$(sysctl -n "$KEY" 2>/dev/null); then
+            CURRENT=$(printf '%s' "$CURRENT" | awk '{$1=$1;print}')
+            if [ "$CURRENT" = "$VALUE" ]; then LABEL=相同; else LABEL=将变更; fi
+        else CURRENT=无法读取; LABEL=需核验; fi
+        printf '[%s] %s\n  当前：%s\n  计划：%s\n' "$LABEL" "$KEY" "$CURRENT" "$VALUE"
+    done <<< "$CONFIG"
+    printf '\n候选配置（仅展示，未保存）：\n%s\n' "$CONFIG"
+}
+
+bbr_plan_menu() {
+    local INPUT BW RTT ROLE MEM
+    print_header "TCP 参数演练（只读）"
+    while true; do
+        read -rp '输入带宽（如 400M / 1G，回车返回）: ' INPUT || return 0
+        [ -n "$INPUT" ] || return 0
+        BW=$(bbr_parse_bandwidth_mbps "$INPUT") && break
+        warn "请输入有效带宽"
+    done
+    while true; do
+        read -rp '业务 RTT 估计（ms，默认 150，0 返回）: ' RTT || return 0
+        RTT=${RTT:-150}; [ "$RTT" != 0 ] || return 0
+        bbr_measure_uint "$RTT" 1 2000 && break
+        warn "请输入 1–2000"
+    done
+    while true; do
+        read -rp '用途：1 代理/加速（默认） 2 大文件/备份 3 网站/API/混合，0 返回: ' INPUT || return 0
+        case "$INPUT" in ''|1) ROLE=proxy; break ;; 2) ROLE=bulk; break ;; 3) ROLE=mixed; break ;; 0) return 0 ;; *) warn "请输入 0–3" ;; esac
+    done
+    MEM=$(bbr_physical_memory_mb)
+    bbr_measure_uint "$MEM" 1 4194304 || { error "无法读取内存，未生成方案"; return 1; }
+    bbr_plan_render "$BW" "$RTT" "$MEM" "$ROLE"
+}
+
+bbr_sysctl_conflicts() {
+    local KEYS
+    command -v python3 >/dev/null 2>&1 || { error "此只读检查需要 python3；本入口不会安装依赖"; return 1; }
+    KEYS=$(bbr_managed_keys)
+    python3 - "${QUENCH_SYSCTL_ROOT:-/}" "$KEYS" <<'PY'
+import fnmatch, pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+def norm(key):
+    key = key.lstrip('-')
+    if '/' in key and ('.' not in key or key.index('/') < key.index('.')):
+        return key
+    return key.translate(str.maketrans('./', '/.'))
+keys = {norm(k): k for k in sys.argv[2].splitlines() if k}
+dirs = ['etc/sysctl.d', 'run/sysctl.d', 'usr/local/lib/sysctl.d', 'usr/lib/sysctl.d', 'lib/sysctl.d']
+selected, hidden, errors = {}, [], []
+for directory in dirs:
+    path = root / directory
+    try:
+        files = sorted(path.glob('*.conf')) if path.exists() else []
+        for f in files:
+            if f.name in selected:
+                hidden.append((f, selected[f.name]))
+            else:
+                selected[f.name] = f
+    except OSError:
+        errors.append(str(path))
+def display(path):
+    return '/' + str(path.relative_to(root))
+def entries(path):
+    try:
+        if path.is_symlink() and str(path.resolve()) == '/dev/null':
+            return []
+        if not path.is_file() or path.stat().st_size > 2*1024*1024:
+            raise ValueError()
+        out = []
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith(('#', ';')): continue
+            if '=' in line:
+                key, value = line.split('=', 1)
+                key, value = key.strip(), ' '.join(value.split())
+            elif line.startswith('-'):
+                key, value = line, None
+            else:
+                errors.append(display(path)+':'+str(number)); continue
+            out.append((norm(key), value, display(path)+':'+str(number)))
+        return out
+    except (OSError, UnicodeError, ValueError, RuntimeError):
+        errors.append(display(path)); return []
+rows = []
+for name in sorted(selected): rows.extend(entries(selected[name]))
+main = root / 'etc/sysctl.conf'
+main_rows = entries(main) if main.exists() or main.is_symlink() else []
+print('sysctl 配置来源与冲突（只读）')
+print('范围：Quench 网络调优管理的参数；按同名文件目录优先级及文件名字典序检查。')
+print('分别展示 sysctl.d 和 procps --system（最后读取 /etc/sysctl.conf）的候选值。')
+print('不执行 sysctl --system；不保证开机后服务/容器不会再次改写。\n')
+count = 0
+for key, label in sorted(keys.items()):
+    matches = [r for r in rows if r[0] == key or fnmatch.fnmatchcase(key, r[0])]
+    final = [r for r in main_rows if r[0] == key or fnmatch.fnmatchcase(key, r[0])]
+    if not matches and not final: continue
+    count += 1
+    values = {r[1] for r in matches+final if r[1] is not None}
+    kind = '存在不同值' if len(values)>1 else ('重复设置' if len(matches+final)>1 else '单一设置')
+    print(f'{label} [{kind}]')
+    if str(root) == '/':
+        try:
+            current = subprocess.run(['sysctl', '-n', label], text=True, capture_output=True, timeout=3)
+            print('  当前运行值：' + (' '.join(current.stdout.split()) if current.returncode==0 else '无法读取'))
+        except (OSError, subprocess.TimeoutExpired):
+            print('  当前运行值：无法读取')
+    for pattern, value, source in matches:
+        print(f'  {source} : {pattern} = {value if value is not None else "排除通配"}')
+    for pattern, value, source in final:
+        print(f'  [procps 最后读取] {source} : {pattern} = {value if value is not None else "排除通配"}')
+    exact = [r for r in matches if r[0] == key and r[1] is not None]
+    wild = any(r[0] != key or r[1] is None for r in matches+final)
+    if wild:
+        print('  含通配/排除规则：列出候选来源，需结合实际加载器复核，不断言最终值。')
+    else:
+        candidate = exact[-1] if exact else None
+        procps = final[-1] if final else candidate
+        for mode, result in [('sysctl.d', candidate), ('procps --system', procps)]:
+            print(f'  {mode} 候选：{result[1]} ← {result[2]}' if result else f'  {mode}：未找到显式配置')
+    print()
+if not count: print('未找到这些参数的显式配置；不代表所有运行值均为内核默认。')
+if hidden:
+    print('同名文件被高优先级文件遮蔽（包括 /dev/null 屏蔽）：')
+    for low, high in hidden: print(f'  {display(low)} ← {display(high)}')
+if errors:
+    print('以下配置不可读取或无法完整解析，结论不完整：', file=sys.stderr)
+    for error in errors: print('  '+error, file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+bbr_conflicts_menu() {
+    print_header "sysctl 配置冲突检查"
+    bbr_sysctl_conflicts
 }
 # ══════════════════════════════════════════════════════════
 #  防火墙模块
@@ -19488,7 +19637,7 @@ software_group_packages() {
 
 software_refresh_index() {
     case "$1" in
-        apt) apt-get update -qq ;;
+        apt) apt-get -o APT::Update::Error-Mode=any update -qq ;;
         dnf) dnf makecache -q ;;
         yum) yum makecache -q ;;
         apk) apk update ;;
@@ -19513,9 +19662,84 @@ software_install_transaction() {
     esac
 }
 
+# Query package databases, never infer package installation from a command name.
+software_package_state() {
+    local PM="$1" PACKAGE="$2" OUT RC=0
+    case "$PM" in
+        apt)
+            OUT=$(LC_ALL=C dpkg-query -W -f='${Status}' -- "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" = 0 ] && [ "$OUT" = 'install ok installed' ]; then echo installed
+            elif { [ "$RC" = 1 ] && [[ "$OUT" == 'dpkg-query: no packages found matching '* ]]; } \
+                || [ "$OUT" = 'unknown ok not-installed' ] || [ "$OUT" = 'deinstall ok config-files' ]; then echo missing
+            else echo unknown; fi ;;
+        dnf|yum)
+            OUT=$(LC_ALL=C rpm -q --qf '%{NAME}\n' -- "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" = 0 ]; then echo installed
+            elif [ "$RC" = 1 ] && [[ "$OUT" == *' is not installed' ]]; then echo missing
+            else echo unknown; fi ;;
+        apk)
+            OUT=$(LC_ALL=C apk info -e "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" = 0 ]; then echo installed
+            elif [ "$RC" = 1 ] && [ -z "$OUT" ]; then echo missing
+            else echo unknown; fi ;;
+        opkg)
+            OUT=$(LC_ALL=C opkg status "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" != 0 ]; then echo unknown
+            elif printf '%s\n' "$OUT" | grep -q '^Status: .* ok installed$'; then echo installed
+            elif [ -z "$OUT" ]; then echo missing
+            else echo unknown; fi ;;
+        pacman)
+            OUT=$(LC_ALL=C pacman -Q -- "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" = 0 ]; then echo installed
+            elif [ "$RC" = 1 ] && [[ "$OUT" == *' was not found' ]]; then echo missing
+            else echo unknown; fi ;;
+        *) echo unknown ;;
+    esac
+}
+
+software_result_report() {
+    local PM="$1" BEFORE="$2" PACKAGES="$3" PACKAGE STATE
+    QUENCH_SOFTWARE_MISSING=""; QUENCH_SOFTWARE_UNKNOWN=0
+    printf '\n软件包安装结果：\n'
+    for PACKAGE in $PACKAGES; do
+        STATE=$(software_package_state "$PM" "$PACKAGE")
+        case "$STATE" in
+            installed)
+                if [[ " $BEFORE " == *" $PACKAGE "* ]]; then printf '  [原已安装，现仍就绪] %s\n' "$PACKAGE"
+                else printf '  [安装已确认] %s\n' "$PACKAGE"; fi ;;
+            missing)
+                printf '  [未安装] %s\n' "$PACKAGE"
+                QUENCH_SOFTWARE_MISSING="${QUENCH_SOFTWARE_MISSING}${QUENCH_SOFTWARE_MISSING:+ }$PACKAGE" ;;
+            *) printf '  [状态异常/无法确认] %s\n' "$PACKAGE"; QUENCH_SOFTWARE_UNKNOWN=1 ;;
+        esac
+    done
+}
+
+software_retry_ready() {
+    local PM="$1" RETRY_PACKAGES="$2" AUDIT
+    # Automatic retry is restricted to APT, where both the package database and
+    # a no-removal dependency plan can be checked. Other managers show results.
+    [ "$PM" = apt ] || { warn "当前包管理器不自动重试；请处理错误后重新选择未安装项"; return 1; }
+    AUDIT=$(dpkg --audit 2>&1) || return 1
+    [ -z "$AUDIT" ] || { printf '%s\n' "$AUDIT"; warn "dpkg 状态未就绪，停止重试"; return 1; }
+    apt-get -o DPkg::Lock::Timeout=60 check || return 1
+    # shellcheck disable=SC2086 # validated built-in or user package names
+    apt-get -s --no-remove install $RETRY_PACKAGES
+}
+
+software_retry_terminal() { [ -t 0 ] && [ -t 1 ]; }
+
 software_install_packages() {
-    local PM="$1" PACKAGES="$2" COUNT
+    local PM="$1" PACKAGES="$2" COUNT PACKAGE BEFORE="" STATE RC=0 ANSWER
+    local QUENCH_SOFTWARE_MISSING="" QUENCH_SOFTWARE_UNKNOWN=0
+    [ -n "$PACKAGES" ] || return 1
     COUNT=$(printf '%s\n' "$PACKAGES" | wc -w | tr -d ' ')
+    [ "$COUNT" -gt 0 ] || return 1
+    for PACKAGE in $PACKAGES; do
+        [[ "$PACKAGE" =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ ]] && [[ "$PACKAGE" != *- ]] || { error "无效软件包名"; return 1; }
+        STATE=$(software_package_state "$PM" "$PACKAGE")
+        if [ "$STATE" = installed ]; then BEFORE="$BEFORE $PACKAGE"; fi
+    done
     if [ "$PM" != pacman ]; then
         info "正在刷新软件包索引..."
         software_refresh_index "$PM" || {
@@ -19527,11 +19751,26 @@ software_install_packages() {
         warn "Arch Linux 将执行完整 pacman -Syu，避免不受支持的部分升级"
     fi
     info "正在通过单个包管理器事务安装 ${COUNT} 个软件包..."
-    if software_install_transaction "$PM" "$PACKAGES"; then
+    software_install_transaction "$PM" "$PACKAGES" || RC=$?
+    software_result_report "$PM" "$BEFORE" "$PACKAGES"
+    if [ -n "$QUENCH_SOFTWARE_MISSING" ] && [ "$QUENCH_SOFTWARE_UNKNOWN" = 0 ] \
+        && software_retry_terminal; then
+        if software_retry_ready "$PM" "$QUENCH_SOFTWARE_MISSING"; then
+            ui_read_yes_no ANSWER "仅对未安装的软件包重试一次？(y/N): " n || ANSWER=n
+            if [ "$ANSWER" = y ]; then
+                # Preserve APT's no-removal guarantee for the actual retry too.
+                RC=0
+                # shellcheck disable=SC2086 # package list validated above
+                DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --no-remove install -y $QUENCH_SOFTWARE_MISSING || RC=$?
+                software_result_report "$PM" "$BEFORE" "$PACKAGES"
+            fi
+        fi
+    fi
+    if [ "$RC" = 0 ] && [ -z "$QUENCH_SOFTWARE_MISSING" ] && [ "$QUENCH_SOFTWARE_UNKNOWN" = 0 ]; then
         info "软件安装完成 ✓"
         audit_action "安装常用软件：${PM}，${COUNT}个包" SUCCESS
     else
-        error "软件包事务失败；请查看上方包管理器输出确认是否留下待处理状态"
+        error "安装未全部确认成功；请查看逐项结果及包管理器输出，已成功的项目会保留"
         audit_action "安装常用软件失败：${PM}，${COUNT}个包" FAILED
         return 1
     fi

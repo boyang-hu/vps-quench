@@ -3467,9 +3467,10 @@ bbr_diagnose() {
 }
 
 bbr_menu() {
-    # 进入时检测一次 sysctl 写入权限
+    # Menu entry must stay read-only for the preview/diagnostic actions.
+    # Mutating actions run their own dependency and write-permission preflight.
     local _BBR_NO_SYSCTL=0
-    if ! ensure_sysctl || ! has_sysctl_write; then
+    if ! command -v sysctl >/dev/null 2>&1 || [ ! -w /proc/sys/net/ipv4/tcp_fin_timeout ]; then
         _BBR_NO_SYSCTL=1
     fi
     # 进入菜单是只读动作：只提示运行值与保存值不一致，恢复由用户在 tc 子菜单明确触发。
@@ -3481,10 +3482,8 @@ bbr_menu() {
         bbr_print_status
         if [ "$_BBR_NO_SYSCTL" -eq 1 ]; then
             echo ""
-            echo -e "  ${RED}${BOLD}⚠ 当前环境无 sysctl 写入权限${NC}"
-            echo -e "  ${DIM}检测为无特权容器（unprivileged container）${NC}"
-            echo -e "  ${DIM}sysctl 参数由宿主机控制，无法在容器内修改${NC}"
-            echo -e "  ${DIM}请联系 VPS 提供商开启 sysctl 权限，或使用 KVM/独立VPS${NC}"
+            echo -e "  ${YELLOW}${BOLD}⚠ 未检测到可写的 sysctl 接口或缺少 sysctl 工具${NC}"
+            echo -e "  ${DIM}仍可进行只读演练/冲突检查；实际修改时将单独预检${NC}"
         fi
         echo ""
         menu_div
@@ -3497,6 +3496,7 @@ bbr_menu() {
         menu_group "高级参数设置（不测速）"
         menu_pair "2" "手填带宽 / RTT 计算" "3" "手动配置"
         menu_item "p" "场景预设  ${DIM}不代表实测最优${NC}"
+        menu_item "e" "参数演练  ${DIM}只看方案与差异，不测速、不修改${NC}"
         echo ""
         menu_group "独立整形与路由"
         menu_pair "4" "tc 出口整形" "5" "initcwnd 设置"
@@ -3504,17 +3504,20 @@ bbr_menu() {
         menu_group "维护"
         menu_pair "6" "备份网络配置" "7" "还原时间戳备份"
         menu_item "8" "网络性能诊断"
+        menu_item "c" "sysctl 配置来源与冲突（只读）"
         menu_item "9" "恢复首次调优前状态" "$YELLOW"
         menu_pair "0" "返回主菜单" "00" "退出脚本" "$RED" "$RED"
         menu_div
         echo ""
-        read -rp "$(ui_prompt '选择操作 [b / v / p / 0-9]: ')" CH
+        read -rp "$(ui_prompt '选择操作 [b / v / p / e / c / 0-9]: ')" CH
 
         case "$CH" in
             b|B) bbr_enable_core ;;
             1) bbr_measure_menu tune ;;
             v|V) bbr_measure_menu verify ;;
             p|P) bbr_smart_wizard ;;
+            e|E) bbr_plan_menu ;;
+            c|C) bbr_conflicts_menu ;;
             2) bbr_menu_auto ;;
             3) bbr_menu_manual ;;
             4) bbr_menu_tc ;;

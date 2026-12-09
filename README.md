@@ -1,4 +1,4 @@
-# Quench — VPS 初始化与管理工具 V0.1.18
+# Quench — VPS 初始化与管理工具 V0.1.19
 
 > 首次开荒 · 用户与 SSH · Fail2ban · Firewall · BBR/FQ · DNS · Caddy 网站入口 · 系统与服务管理
 
@@ -32,24 +32,24 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
 适合不能访问 GitHub 的中国内地 VPS。先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.18/quench-offline-V0.1.18.tar.gz
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.18/quench-offline-V0.1.18.tar.gz.sha256
-sha256sum -c quench-offline-V0.1.18.tar.gz.sha256
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.19/quench-offline-V0.1.19.tar.gz
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.19/quench-offline-V0.1.19.tar.gz.sha256
+sha256sum -c quench-offline-V0.1.19.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp quench-offline-V0.1.18.tar.gz* root@你的VPS地址:/root/
+scp quench-offline-V0.1.19.tar.gz* root@你的VPS地址:/root/
 ```
 
 登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c quench-offline-V0.1.18.tar.gz.sha256
-tar -xzf quench-offline-V0.1.18.tar.gz
-cd quench-offline-V0.1.18
+sha256sum -c quench-offline-V0.1.19.tar.gz.sha256
+tar -xzf quench-offline-V0.1.19.tar.gz
+cd quench-offline-V0.1.19
 bash install.sh
 v
 ```
@@ -119,7 +119,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
  ╚══▀▀═╝  ╚═════╝ ╚══════╝╚═╝  ╚═══╝ ╚═════╝╚═╝  ╚═╝
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.18  ·  Boyang
+  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.19  ·  Boyang
 ────────────────────────────────────────────────────────────────
   SSH · BBR · DNS · Caddy · Firewall · NFT · Docker
 
@@ -262,6 +262,10 @@ cloud-init 的 `chpasswd.users[].name` 密码策略引用也可同步迁移：�
 | `v` 只验证性能 | 现有配置下各测 10 秒单流和四流，不修改参数或队列 |
 | `2 / 3 / p` 手填计算、手动配置、场景预设 | 保留高级独立入口，不执行一键方案；不选择 BBR、不修改 FQ、不恢复 tc 速率 |
 | `4` tc 出口整形 | 独立设置/取消限速；线路校准复用一键向导的扫描引擎，不改 TCP 参数或初始窗口 |
+| `e` 参数演练 | 手填带宽、业务 RTT 和用途，展示候选 sysctl 与当前运行值的差异；不测速、不写入、不安装依赖 |
+| `c` sysctl 配置来源与冲突 | 只读扫描同名文件优先级和参数重复定义，列出文件/行号、值与当前运行值 |
+
+参数演练复用现有实测向导的参数生成公式，只预览 sysctl 部分，不代表 BBR/FQ、初始窗口或 tc 整形计划。输入的带宽和 RTT 是假设值，演练不执行网络测量或自动应用。冲突检查需要已有 Python 3，覆盖 Quench 网络调优管理的参数，按 `/etc`、`/run`、`/usr/local/lib`、`/usr/lib`、`/lib` 下的 `sysctl.d` 同名文件优先级及文件名字典序分析，识别 `/dev/null` 屏蔽，并单列 procps `--system` 最后读取的 `/etc/sysctl.conf`。通配/排除规则仅列候选，无法完整读取时明确提示不完整；报告不保证其他启动服务、容器或手工命令不会随后改写运行值，不执行 `sysctl --system`。
 
 **一键调优流程（`1`）：**
 
@@ -617,6 +621,8 @@ Debian 日常更新及开荒更新会在安装依赖前记录 systemd 失败单�
 
 支持 apt、dnf、yum、apk、opkg 和 pacman，可同时选择多个分类。每次选择会先刷新索引，再在单个包管理器事务中批量安装并准确记录成功或失败；Arch Linux 使用完整 `pacman -Syu`，不会执行不受支持的部分升级。
 
+安装后逐包查询包数据库，分别显示“原已安装，现仍就绪”“安装已确认”“未安装”和“状态异常/无法确认”。只有事务返回成功且所有请求包均确认安装才记录成功。APT 索引有下载错误时停止；部分安装失败时，在交互终端且无状态异常的情况下，先检查 `dpkg --audit`、APT 依赖健康及不删包的模拟计划，再询问是否仅重试未安装项一次（默认不重试，实际重试使用 `--no-remove`）。其余包管理器显示结果供人工处理，不自动重复事务或卸载软件包。
+
 Quench 不提供 DD 或系统重装。整盘擦除、引导切换和云平台网络重建需要独立、可验证且针对供应商救援环境设计的流程，不适合混入日常 VPS 管理入口。
 
 ---
@@ -768,6 +774,7 @@ BBR、FQ、tc 与 initcwnd 由 `src/modules/bbr.sh` 管理；`src/modules/bbr-me
 
 | 版本 | Quench 主要变更 |
 |------|----------------|
+| **V0.1.19** | 网络调优新增 `e` 参数演练及 `c` sysctl 来源/冲突报告，菜单入口保持只读；常用软件安装逐包核实结果，APT 在健康检查及确认后仅重试未安装项一次；新增 27 项回归测试，实测流程与 TCP 参数保持不变。 |
 | **V0.1.18** | 普通管理员交互启动自动通过 sudo 提权，保留原登录身份和会话信息；在线入口完整加载后下载校验副本续接，修复无效 `/dev/fd/63` 提示及提前退出导致的下载写入错误；新增提权边界和真实 sudo/终端输入测试。 |
 | **V0.1.17** | 用户改名同步 cloud-init `chpasswd.users[].name`，密码、其他账号和格式保持原样；支持标准实例目录链接并复核真实目标；增加 YAML 结构、敏感内容保护、外部修改和失败恢复测试。 |
 | **V0.1.16** | 自动安全更新兼容禁用模板中的 `Unattended-Upgrade "0";` 根节点赋值，确认后备份接管；单独根节点赋值及混有其他策略的文件保留；补充识别边界、失败恢复与真实 APT 候选配置测试。 |

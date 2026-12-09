@@ -41,7 +41,7 @@ software_group_packages() {
 
 software_refresh_index() {
     case "$1" in
-        apt) apt-get update -qq ;;
+        apt) apt-get -o APT::Update::Error-Mode=any update -qq ;;
         dnf) dnf makecache -q ;;
         yum) yum makecache -q ;;
         apk) apk update ;;
@@ -66,9 +66,84 @@ software_install_transaction() {
     esac
 }
 
+# Query package databases, never infer package installation from a command name.
+software_package_state() {
+    local PM="$1" PACKAGE="$2" OUT RC=0
+    case "$PM" in
+        apt)
+            OUT=$(LC_ALL=C dpkg-query -W -f='${Status}' -- "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" = 0 ] && [ "$OUT" = 'install ok installed' ]; then echo installed
+            elif { [ "$RC" = 1 ] && [[ "$OUT" == 'dpkg-query: no packages found matching '* ]]; } \
+                || [ "$OUT" = 'unknown ok not-installed' ] || [ "$OUT" = 'deinstall ok config-files' ]; then echo missing
+            else echo unknown; fi ;;
+        dnf|yum)
+            OUT=$(LC_ALL=C rpm -q --qf '%{NAME}\n' -- "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" = 0 ]; then echo installed
+            elif [ "$RC" = 1 ] && [[ "$OUT" == *' is not installed' ]]; then echo missing
+            else echo unknown; fi ;;
+        apk)
+            OUT=$(LC_ALL=C apk info -e "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" = 0 ]; then echo installed
+            elif [ "$RC" = 1 ] && [ -z "$OUT" ]; then echo missing
+            else echo unknown; fi ;;
+        opkg)
+            OUT=$(LC_ALL=C opkg status "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" != 0 ]; then echo unknown
+            elif printf '%s\n' "$OUT" | grep -q '^Status: .* ok installed$'; then echo installed
+            elif [ -z "$OUT" ]; then echo missing
+            else echo unknown; fi ;;
+        pacman)
+            OUT=$(LC_ALL=C pacman -Q -- "$PACKAGE" 2>&1) || RC=$?
+            if [ "$RC" = 0 ]; then echo installed
+            elif [ "$RC" = 1 ] && [[ "$OUT" == *' was not found' ]]; then echo missing
+            else echo unknown; fi ;;
+        *) echo unknown ;;
+    esac
+}
+
+software_result_report() {
+    local PM="$1" BEFORE="$2" PACKAGES="$3" PACKAGE STATE
+    QUENCH_SOFTWARE_MISSING=""; QUENCH_SOFTWARE_UNKNOWN=0
+    printf '\n软件包安装结果：\n'
+    for PACKAGE in $PACKAGES; do
+        STATE=$(software_package_state "$PM" "$PACKAGE")
+        case "$STATE" in
+            installed)
+                if [[ " $BEFORE " == *" $PACKAGE "* ]]; then printf '  [原已安装，现仍就绪] %s\n' "$PACKAGE"
+                else printf '  [安装已确认] %s\n' "$PACKAGE"; fi ;;
+            missing)
+                printf '  [未安装] %s\n' "$PACKAGE"
+                QUENCH_SOFTWARE_MISSING="${QUENCH_SOFTWARE_MISSING}${QUENCH_SOFTWARE_MISSING:+ }$PACKAGE" ;;
+            *) printf '  [状态异常/无法确认] %s\n' "$PACKAGE"; QUENCH_SOFTWARE_UNKNOWN=1 ;;
+        esac
+    done
+}
+
+software_retry_ready() {
+    local PM="$1" RETRY_PACKAGES="$2" AUDIT
+    # Automatic retry is restricted to APT, where both the package database and
+    # a no-removal dependency plan can be checked. Other managers show results.
+    [ "$PM" = apt ] || { warn "当前包管理器不自动重试；请处理错误后重新选择未安装项"; return 1; }
+    AUDIT=$(dpkg --audit 2>&1) || return 1
+    [ -z "$AUDIT" ] || { printf '%s\n' "$AUDIT"; warn "dpkg 状态未就绪，停止重试"; return 1; }
+    apt-get -o DPkg::Lock::Timeout=60 check || return 1
+    # shellcheck disable=SC2086 # validated built-in or user package names
+    apt-get -s --no-remove install $RETRY_PACKAGES
+}
+
+software_retry_terminal() { [ -t 0 ] && [ -t 1 ]; }
+
 software_install_packages() {
-    local PM="$1" PACKAGES="$2" COUNT
+    local PM="$1" PACKAGES="$2" COUNT PACKAGE BEFORE="" STATE RC=0 ANSWER
+    local QUENCH_SOFTWARE_MISSING="" QUENCH_SOFTWARE_UNKNOWN=0
+    [ -n "$PACKAGES" ] || return 1
     COUNT=$(printf '%s\n' "$PACKAGES" | wc -w | tr -d ' ')
+    [ "$COUNT" -gt 0 ] || return 1
+    for PACKAGE in $PACKAGES; do
+        [[ "$PACKAGE" =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ ]] && [[ "$PACKAGE" != *- ]] || { error "无效软件包名"; return 1; }
+        STATE=$(software_package_state "$PM" "$PACKAGE")
+        if [ "$STATE" = installed ]; then BEFORE="$BEFORE $PACKAGE"; fi
+    done
     if [ "$PM" != pacman ]; then
         info "正在刷新软件包索引..."
         software_refresh_index "$PM" || {
@@ -80,11 +155,26 @@ software_install_packages() {
         warn "Arch Linux 将执行完整 pacman -Syu，避免不受支持的部分升级"
     fi
     info "正在通过单个包管理器事务安装 ${COUNT} 个软件包..."
-    if software_install_transaction "$PM" "$PACKAGES"; then
+    software_install_transaction "$PM" "$PACKAGES" || RC=$?
+    software_result_report "$PM" "$BEFORE" "$PACKAGES"
+    if [ -n "$QUENCH_SOFTWARE_MISSING" ] && [ "$QUENCH_SOFTWARE_UNKNOWN" = 0 ] \
+        && software_retry_terminal; then
+        if software_retry_ready "$PM" "$QUENCH_SOFTWARE_MISSING"; then
+            ui_read_yes_no ANSWER "仅对未安装的软件包重试一次？(y/N): " n || ANSWER=n
+            if [ "$ANSWER" = y ]; then
+                # Preserve APT's no-removal guarantee for the actual retry too.
+                RC=0
+                # shellcheck disable=SC2086 # package list validated above
+                DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --no-remove install -y $QUENCH_SOFTWARE_MISSING || RC=$?
+                software_result_report "$PM" "$BEFORE" "$PACKAGES"
+            fi
+        fi
+    fi
+    if [ "$RC" = 0 ] && [ -z "$QUENCH_SOFTWARE_MISSING" ] && [ "$QUENCH_SOFTWARE_UNKNOWN" = 0 ]; then
         info "软件安装完成 ✓"
         audit_action "安装常用软件：${PM}，${COUNT}个包" SUCCESS
     else
-        error "软件包事务失败；请查看上方包管理器输出确认是否留下待处理状态"
+        error "安装未全部确认成功；请查看逐项结果及包管理器输出，已成功的项目会保留"
         audit_action "安装常用软件失败：${PM}，${COUNT}个包" FAILED
         return 1
     fi

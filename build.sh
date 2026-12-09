@@ -16,6 +16,7 @@ PARTS=(
     src/modules/bbr.sh
     src/modules/bbr-sweep.sh
     src/modules/bbr-measure.sh
+    src/modules/bbr-preview.sh
     src/modules/firewall.sh
     src/modules/user-menu.sh
     src/modules/dns.sh
