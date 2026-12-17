@@ -19,7 +19,7 @@ jobs:
             tests/bbr-separation.sh tests/bbr-separation-integration.sh tests/lib/bbr-tc-fixture.sh \
             tests/bbr-measure.sh tests/bbr-aligned.sh tests/bbr-measure-integration.sh tests/onboarding-performance.sh tests/onboarding-updates.sh \
             tests/system-updates.sh tests/system-updates-apt-integration.sh tests/system-updates-tmux-integration.sh tests/system-updates-bootstrap-integration.sh \
-            tests/user-rename-integration.sh tests/confirm-input.sh tests/privilege.sh tests/privilege-integration.sh tests/preview-packages.sh tests/user-create-admin.sh; do
+            tests/user-rename-integration.sh tests/confirm-input.sh tests/privilege.sh tests/privilege-integration.sh tests/preview-packages.sh tests/user-create-admin.sh tests/user-key-guard.sh; do
             bash -n "$script"
           done
 
@@ -53,6 +53,9 @@ jobs:
 
       - name: Test admin creation passwordless and password policy
         run: bash tests/user-create-admin.sh
+
+      - name: Test SSH key deletion guard
+        run: bash tests/user-key-guard.sh
 
       - name: Test confirmation input retries and rollback deadlines
         timeout-minutes: 2

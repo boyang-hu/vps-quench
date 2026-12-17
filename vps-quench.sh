@@ -2,7 +2,7 @@
 # 由 build.sh 从 src/ 生成；请修改模块源码后重新构建发行脚本。
 
 # ============================================================
-#  Quench V0.1.20 — VPS 初始化与管理工具
+#  Quench V0.1.21 — VPS 初始化与管理工具
 #  作者：Boyang
 #
 #  项目说明：
@@ -13,6 +13,7 @@
 #  - 提供受控的系统/软件包更新与独立 Debian 大版本升级向导（不自动重启）
 #
 #  发布版本：
+#  V0.1.21: 修复删除公钥保护范围过宽，仍有多把公钥时允许逐把删除，仅在会删掉最后一把且是最后一个可接管管理员、密码登录关闭时拦截；补充 5 项公钥删除保护测试。
 #  V0.1.20: 创建 sudo/wheel 管理员默认询问免密 sudo（默认 Y）；登录密码作为独立 VNC/控制台应急通道单独处理，普通 sudo 下无密码强制设置，免密下可选设置并明确警告；新增 7 项创建流程矩阵测试。
 #  V0.1.19: 新增只读 TCP 参数演练与 sysctl 配置来源/冲突报告；常用软件安装逐包核验，APT 健康检查通过后可确认仅重试未安装项一次；保留现有实测调优与 TCP 参数。
 #  V0.1.18: 交互启动自动通过 sudo 提权并保留原登录身份；在线入口完整加载后下载校验副本再续接，避免无效 /dev/fd 提示与提前退出导致的 curl 写入错误；补充提权与真实终端集成测试。
@@ -625,7 +626,7 @@ vis_len() {
 BOX_W=64
 UI_COMPACT=0
 APP_UI_TITLE="VPS INIT/MANAGEMENT TOOLS"
-APP_VERSION="V0.1.20"
+APP_VERSION="V0.1.21"
 APP_AUTHOR="Boyang"
 
 # 一屏菜单会调用本函数约 20 次。原来每次都 fork 一个 grep 判断格式、
@@ -2505,7 +2506,7 @@ user_set_password() {
 }
 
 user_key_menu_for() {
-    local USERNAME="$1" CHOICE AUTH_FILE
+    local USERNAME="$1" CHOICE AUTH_FILE KEY_COUNT
     while true; do
         AUTH_FILE=$(user_authorized_keys "$USERNAME")
         print_header "$USERNAME · SSH 公钥"
@@ -2520,9 +2521,12 @@ user_key_menu_for() {
             1) show_keys "$AUTH_FILE"; ui_pause ;;
             2) add_key "$AUTH_FILE"; user_fix_ssh_permissions "$USERNAME"; audit_action "为用户 $USERNAME 添加 SSH 公钥" SUCCESS; ui_pause ;;
             3)
-                if user_ready_admin "$USERNAME" && [ "$(user_ready_admin_count)" -le 1 ] \
+                KEY_COUNT=$(user_key_count "$USERNAME")
+                if [ "$KEY_COUNT" -le 1 ] && user_ready_admin "$USERNAME" \
+                    && [ "$(user_ready_admin_count)" -le 1 ] \
                     && [ "$(get_config PasswordAuthentication)" = no ]; then
-                    error "不能删除最后一个可接管管理员的最后一组公钥"
+                    error "不能删除最后一个可接管管理员的唯一公钥"
+                    ui_hint "请先添加并验证新的公钥，或开启密码登录，再删除旧公钥"
                 else
                     delete_key "$AUTH_FILE"
                     user_fix_ssh_permissions "$USERNAME"

@@ -1,4 +1,4 @@
-# Quench — VPS 初始化与管理工具 V0.1.20
+# Quench — VPS 初始化与管理工具 V0.1.21
 
 > 首次开荒 · 用户与 SSH · Fail2ban · Firewall · BBR/FQ · DNS · Caddy 网站入口 · 系统与服务管理
 
@@ -32,24 +32,24 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
 适合不能访问 GitHub 的中国内地 VPS。先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.20/quench-offline-V0.1.20.tar.gz
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.20/quench-offline-V0.1.20.tar.gz.sha256
-sha256sum -c quench-offline-V0.1.20.tar.gz.sha256
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.21/quench-offline-V0.1.21.tar.gz
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.21/quench-offline-V0.1.21.tar.gz.sha256
+sha256sum -c quench-offline-V0.1.21.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp quench-offline-V0.1.20.tar.gz* root@你的VPS地址:/root/
+scp quench-offline-V0.1.21.tar.gz* root@你的VPS地址:/root/
 ```
 
 登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c quench-offline-V0.1.20.tar.gz.sha256
-tar -xzf quench-offline-V0.1.20.tar.gz
-cd quench-offline-V0.1.20
+sha256sum -c quench-offline-V0.1.21.tar.gz.sha256
+tar -xzf quench-offline-V0.1.21.tar.gz
+cd quench-offline-V0.1.21
 bash install.sh
 v
 ```
@@ -119,7 +119,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
  ╚══▀▀═╝  ╚═════╝ ╚══════╝╚═╝  ╚═══╝ ╚═════╝╚═╝  ╚═╝
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.20  ·  Boyang
+  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.21  ·  Boyang
 ────────────────────────────────────────────────────────────────
   SSH · BBR · DNS · Caddy · Firewall · NFT · Docker
 
@@ -192,7 +192,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
 | 管理 sudo 权限 | 跨发行版管理 sudo/wheel；禁止移除当前用户、最后一个管理员或最后一个可接管管理员 |
 | 免密 sudo | 为指定非 root 管理员单独开启或关闭 `NOPASSWD`，写入前经 `visudo` 校验并执行 `sudo -n` 验证；不会开放 root SSH |
 | 修改/锁定密码 | 调用系统 `passwd` 修改、锁定或解锁账户，保护当前登录身份 |
-| 管理用户公钥 | 先选择用户，再查看、添加、删除或生成密钥；自动修复 `.ssh` 属主与权限 |
+| 管理用户公钥 | 先选择用户，再查看、添加、删除或生成密钥；自动修复 `.ssh` 属主与权限；仅在关闭密码登录且该用户是最后一个可接管管理员时，禁止删除其最后一把公钥（仍有多把时可逐把删到剩一把） |
 | 删除用户 | 禁止删除 root、当前登录用户、系统账户和最后一个可用管理员；家目录单独确认 |
 | SSH 登录策略 | 推荐“仅密钥 + 禁止 root SSH”；关闭密码前必须验证非 root 公钥管理员和 `sudo -v` |
 | 修改 SSH 端口 | 新旧端口并行监听；验证 UFW/firewalld 生效规则，自动接管并验证 Fail2ban `sshd` jail；完成与回滚均为可恢复事务 |
@@ -777,6 +777,7 @@ BBR、FQ、tc 与 initcwnd 由 `src/modules/bbr.sh` 管理；`src/modules/bbr-me
 
 | 版本 | Quench 主要变更 |
 |------|----------------|
+| **V0.1.21** | 修复删除公钥保护范围过宽：仍有多把公钥时允许逐把删除，仅在会删掉最后一把、且是最后一个可接管管理员、密码登录关闭时拦截并提示先添加并验证新公钥；补充 5 项公钥删除保护测试。 |
 | **V0.1.20** | 创建 sudo/wheel 管理员时默认询问免密 sudo（默认 Y）；登录密码作为独立 VNC/控制台应急通道，普通 sudo 下无密码强制设置，免密下可选设置并明确警告；新增 7 项创建流程矩阵测试。 |
 | **V0.1.19** | 网络调优新增 `e` 参数演练及 `c` sysctl 来源/冲突报告，菜单入口保持只读；常用软件安装逐包核实结果，APT 在健康检查及确认后仅重试未安装项一次；新增 27 项回归测试，实测流程与 TCP 参数保持不变。 |
 | **V0.1.18** | 普通管理员交互启动自动通过 sudo 提权，保留原登录身份和会话信息；在线入口完整加载后下载校验副本续接，修复无效 `/dev/fd/63` 提示及提前退出导致的下载写入错误；新增提权边界和真实 sudo/终端输入测试。 |

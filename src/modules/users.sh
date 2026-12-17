@@ -492,7 +492,7 @@ user_set_password() {
 }
 
 user_key_menu_for() {
-    local USERNAME="$1" CHOICE AUTH_FILE
+    local USERNAME="$1" CHOICE AUTH_FILE KEY_COUNT
     while true; do
         AUTH_FILE=$(user_authorized_keys "$USERNAME")
         print_header "$USERNAME · SSH 公钥"
@@ -507,9 +507,12 @@ user_key_menu_for() {
             1) show_keys "$AUTH_FILE"; ui_pause ;;
             2) add_key "$AUTH_FILE"; user_fix_ssh_permissions "$USERNAME"; audit_action "为用户 $USERNAME 添加 SSH 公钥" SUCCESS; ui_pause ;;
             3)
-                if user_ready_admin "$USERNAME" && [ "$(user_ready_admin_count)" -le 1 ] \
+                KEY_COUNT=$(user_key_count "$USERNAME")
+                if [ "$KEY_COUNT" -le 1 ] && user_ready_admin "$USERNAME" \
+                    && [ "$(user_ready_admin_count)" -le 1 ] \
                     && [ "$(get_config PasswordAuthentication)" = no ]; then
-                    error "不能删除最后一个可接管管理员的最后一组公钥"
+                    error "不能删除最后一个可接管管理员的唯一公钥"
+                    ui_hint "请先添加并验证新的公钥，或开启密码登录，再删除旧公钥"
                 else
                     delete_key "$AUTH_FILE"
                     user_fix_ssh_permissions "$USERNAME"
