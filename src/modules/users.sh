@@ -165,6 +165,10 @@ user_password_state() {
     esac
 }
 
+user_has_password() {
+    [ "$(user_password_state "$1")" = 已设置 ]
+}
+
 user_primary_group() {
     local USERNAME="$1" GROUP
     GROUP=$(id -gn "$USERNAME" 2>/dev/null || true)
@@ -532,7 +536,7 @@ user_create() {
 }
 
 user_create_locked() {
-    local FORCE_ADMIN="${1:-no}" USERNAME TYPE SET_PASSWORD ADD_KEY
+    local FORCE_ADMIN="${1:-no}" USERNAME TYPE SET_PASSWORD ADD_KEY NOPASSWD
     print_header "创建用户"
     read -rp "  新用户名（回车取消）: " USERNAME
     [ -n "$USERNAME" ] || { warn "已取消"; return 1; }
@@ -548,12 +552,38 @@ user_create_locked() {
         [[ "$TYPE" =~ ^[12]$ ]] || { error "无效用户类型"; return 1; }
     fi
     user_create_account "$USERNAME" || { error "用户创建失败"; return 1; }
-    if [ "$TYPE" = 2 ] && ! user_grant_admin "$USERNAME"; then
-        warn "用户已创建，但管理员授权失败"
-        return 1
+    if [ "$TYPE" = 2 ]; then
+        if ! user_grant_admin "$USERNAME"; then
+            warn "用户已创建，但管理员授权失败"
+            return 1
+        fi
+        # 先决定是否免密，再按决定写 sudoers；不在写后删除来回切换。
+        ui_read_yes_no NOPASSWD "  是否免密 sudo？(Y/n，默认 Y；免密后私钥泄露即等于 root): " y || return 1
+        NOPASSWD="${NOPASSWD:-y}"
+        if [ "$NOPASSWD" = y ]; then
+            user_nopasswd_enable "$USERNAME" || { error "免密 sudo 配置失败，请稍后从「管理 sudo 权限」重试"; return 1; }
+        fi
+        # 登录密码是独立的 VNC/控制台应急通道，免密 sudo 不能替代它。
+        if user_has_password "$USERNAME"; then
+            info "$USERNAME 已有可用密码，保留"
+        else
+            if [ "$NOPASSWD" = y ]; then
+                ui_read_yes_no SET_PASSWORD "  是否设置登录密码？(Y/n，默认 Y；VNC/控制台应急登录建议设置): " y || return 1
+                SET_PASSWORD="${SET_PASSWORD:-y}"
+            else
+                warn "普通 sudo 需要账号密码；$USERNAME 当前没有可用密码，必须现在设置"
+                SET_PASSWORD=y
+            fi
+            if [ "$SET_PASSWORD" = y ]; then
+                user_set_password "$USERNAME" || { error "密码设置未完成，$USERNAME 无法使用带密码的 sudo 或控制台登录"; return 1; }
+            else
+                warn "$USERNAME 将无密码；VNC/控制台应急登录依赖面板或其他通道，请自行确认"
+            fi
+        fi
+    else
+        ui_read_yes_no SET_PASSWORD "  现在设置密码？(y/N): " n || return 1
+        echo "$SET_PASSWORD" | grep -qiE '^y(es)?$' && user_set_password "$USERNAME"
     fi
-    ui_read_yes_no SET_PASSWORD "  现在设置密码？(y/N): " n || return 1
-    echo "$SET_PASSWORD" | grep -qiE '^y(es)?$' && user_set_password "$USERNAME"
     ui_read_yes_no ADD_KEY "  现在添加 SSH 公钥？(Y/n): " y || return 1
     ADD_KEY="${ADD_KEY:-y}"
     if echo "$ADD_KEY" | grep -qiE '^y(es)?$'; then

@@ -1,4 +1,4 @@
-# Quench — VPS 初始化与管理工具 V0.1.19
+# Quench — VPS 初始化与管理工具 V0.1.20
 
 > 首次开荒 · 用户与 SSH · Fail2ban · Firewall · BBR/FQ · DNS · Caddy 网站入口 · 系统与服务管理
 
@@ -32,24 +32,24 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
 适合不能访问 GitHub 的中国内地 VPS。先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.19/quench-offline-V0.1.19.tar.gz
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.19/quench-offline-V0.1.19.tar.gz.sha256
-sha256sum -c quench-offline-V0.1.19.tar.gz.sha256
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.20/quench-offline-V0.1.20.tar.gz
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.20/quench-offline-V0.1.20.tar.gz.sha256
+sha256sum -c quench-offline-V0.1.20.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp quench-offline-V0.1.19.tar.gz* root@你的VPS地址:/root/
+scp quench-offline-V0.1.20.tar.gz* root@你的VPS地址:/root/
 ```
 
 登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c quench-offline-V0.1.19.tar.gz.sha256
-tar -xzf quench-offline-V0.1.19.tar.gz
-cd quench-offline-V0.1.19
+sha256sum -c quench-offline-V0.1.20.tar.gz.sha256
+tar -xzf quench-offline-V0.1.20.tar.gz
+cd quench-offline-V0.1.20
 bash install.sh
 v
 ```
@@ -119,7 +119,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
  ╚══▀▀═╝  ╚═════╝ ╚══════╝╚═╝  ╚═══╝ ╚═════╝╚═╝  ╚═╝
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.19  ·  Boyang
+  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.20  ·  Boyang
 ────────────────────────────────────────────────────────────────
   SSH · BBR · DNS · Caddy · Firewall · NFT · Docker
 
@@ -187,7 +187,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
 | 功能 | 说明 |
 |------|------|
 | 查看用户与权限 | 列出 root 与可登录用户，显示 UID、管理员权限、密码锁定和公钥数量 |
-| 创建用户 | 创建普通用户或 sudo/wheel 管理员，可设置密码并安装用户公钥 |
+| 创建用户 | 创建普通用户或 sudo/wheel 管理员，并安装用户公钥；管理员会询问是否免密 sudo（默认 Y） |
 | 修改用户名（`r`） | Debian 12/13 分阶段改名向导；保留 UID/GID、密码、组成员及公钥，可迁移标准家目录和同名私有组；提供临时维护账号与清理入口 |
 | 管理 sudo 权限 | 跨发行版管理 sudo/wheel；禁止移除当前用户、最后一个管理员或最后一个可接管管理员 |
 | 免密 sudo | 为指定非 root 管理员单独开启或关闭 `NOPASSWD`，写入前经 `visudo` 校验并执行 `sudo -n` 验证；不会开放 root SSH |
@@ -197,11 +197,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
 | SSH 登录策略 | 推荐“仅密钥 + 禁止 root SSH”；关闭密码前必须验证非 root 公钥管理员和 `sudo -v` |
 | 修改 SSH 端口 | 新旧端口并行监听；验证 UFW/firewalld 生效规则，自动接管并验证 Fail2ban `sshd` jail；完成与回滚均为可恢复事务 |
 | SSH 状态与检查 | 显示 sshd 最终生效参数、监听端口、管理员接管能力和未完成迁移 |
-| 推荐安全向导 | 创建管理员 → 添加公钥 → 异地验证 → 可选迁移端口 → 禁止 root 与密码登录 |
+| 推荐安全向导 | 创建管理员（默认免密 sudo，可选登录密码）→ 添加公钥 → 异地验证 → 可选迁移端口 → 禁止 root 与密码登录 |
 
 公钥路径按用户家目录解析。已有 DSA 公钥可以查看和删除，但新增公钥只接受 Ed25519、RSA、ECDSA 与 FIDO 类型；默认推荐 Ed25519。
 
 > 禁止 root 或密码登录前，脚本要求至少存在一个“非 root、具有管理员权限、已有 SSH 公钥”的用户，并要求从另一个终端完成密钥登录和 `sudo -v` 验证。
+
+**管理员创建时的免密与密码策略：** 创建 sudo/wheel 管理员会先询问是否开启免密 sudo（默认 Y，提示“免密后私钥泄露即等于 root”）；选 Y 才写入该用户的 `NOPASSWD`，选 N 保持组规则并要求输入自己的 sudo 密码。登录密码作为独立的 VNC/控制台应急通道单独询问：账号已有可用密码则保留；没有密码时，免密 sudo 下默认询问是否设置（默认 Y），选 N 会明确警告；普通 sudo 下则强制设置，不能跳过。这样创建完成后要么是“公钥 + 免密 sudo”，要么是“带密码的普通 sudo”，不会出现无法提权的管理员。
+
 
 **已有管理员改名：** 主菜单 `1 → r`。这是面向新机器、本地普通登录账户的受控迁移，不是全盘用户名替换；仅支持 Debian 12/13，需要 Python 3、shadow-utils、sudo 和 OpenSSH 工具，不修改 root 或系统账户。
 
@@ -774,6 +777,7 @@ BBR、FQ、tc 与 initcwnd 由 `src/modules/bbr.sh` 管理；`src/modules/bbr-me
 
 | 版本 | Quench 主要变更 |
 |------|----------------|
+| **V0.1.20** | 创建 sudo/wheel 管理员时默认询问免密 sudo（默认 Y）；登录密码作为独立 VNC/控制台应急通道，普通 sudo 下无密码强制设置，免密下可选设置并明确警告；新增 7 项创建流程矩阵测试。 |
 | **V0.1.19** | 网络调优新增 `e` 参数演练及 `c` sysctl 来源/冲突报告，菜单入口保持只读；常用软件安装逐包核实结果，APT 在健康检查及确认后仅重试未安装项一次；新增 27 项回归测试，实测流程与 TCP 参数保持不变。 |
 | **V0.1.18** | 普通管理员交互启动自动通过 sudo 提权，保留原登录身份和会话信息；在线入口完整加载后下载校验副本续接，修复无效 `/dev/fd/63` 提示及提前退出导致的下载写入错误；新增提权边界和真实 sudo/终端输入测试。 |
 | **V0.1.17** | 用户改名同步 cloud-init `chpasswd.users[].name`，密码、其他账号和格式保持原样；支持标准实例目录链接并复核真实目标；增加 YAML 结构、敏感内容保护、外部修改和失败恢复测试。 |

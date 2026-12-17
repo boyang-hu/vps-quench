@@ -1,9 +1,9 @@
 {
   "name": "vps-quench",
-  "version": "V0.1.19",
+  "version": "V0.1.20",
   "file": "vps-quench.sh",
-  "sha256": "639a5978ffb6aa8a9f7342f6bd3abef305a90712853f5f5a3452de04e253b384",
-  "generated_at": "2026-12-09T17:45:16Z",
+  "sha256": "9614f44071145988d182c482640f16fac045169f11cd6ec80a212d1520ace0ef",
+  "generated_at": "2026-12-17T06:33:33Z",
   "urls": [
     "https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/heads/main/vps-quench.sh",
     "https://github.com/boyang-hu/vps-quench/raw/refs/heads/main/vps-quench.sh",
