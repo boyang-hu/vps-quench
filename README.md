@@ -1,4 +1,4 @@
-# Quench — VPS 初始化与管理工具 V0.1.21
+# Quench — VPS 初始化与管理工具 V0.1.22
 
 > 首次开荒 · 用户与 SSH · Fail2ban · Firewall · BBR/FQ · DNS · Caddy 网站入口 · 系统与服务管理
 
@@ -32,24 +32,24 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
 适合不能访问 GitHub 的中国内地 VPS。先在一台可以访问 GitHub 的电脑或跳板机下载：
 
 ```bash
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.21/quench-offline-V0.1.21.tar.gz
-curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.21/quench-offline-V0.1.21.tar.gz.sha256
-sha256sum -c quench-offline-V0.1.21.tar.gz.sha256
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.22/quench-offline-V0.1.22.tar.gz
+curl -fLO https://github.com/boyang-hu/vps-quench/releases/download/v0.1.22/quench-offline-V0.1.22.tar.gz.sha256
+sha256sum -c quench-offline-V0.1.22.tar.gz.sha256
 ```
 
 再通过 `scp`、SFTP 或 WinSCP 将两个文件传到 VPS。Linux/macOS 示例：
 
 ```bash
-scp quench-offline-V0.1.21.tar.gz* root@你的VPS地址:/root/
+scp quench-offline-V0.1.22.tar.gz* root@你的VPS地址:/root/
 ```
 
 登录 VPS 后离线安装：
 
 ```bash
 cd /root
-sha256sum -c quench-offline-V0.1.21.tar.gz.sha256
-tar -xzf quench-offline-V0.1.21.tar.gz
-cd quench-offline-V0.1.21
+sha256sum -c quench-offline-V0.1.22.tar.gz.sha256
+tar -xzf quench-offline-V0.1.22.tar.gz
+cd quench-offline-V0.1.22
 bash install.sh
 v
 ```
@@ -119,7 +119,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
  ╚══▀▀═╝  ╚═════╝ ╚══════╝╚═╝  ╚═══╝ ╚═════╝╚═╝  ╚═╝
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.21  ·  Boyang
+  VPS INIT/MANAGEMENT TOOLS  ·  V0.1.22  ·  Boyang
 ────────────────────────────────────────────────────────────────
   SSH · BBR · DNS · Caddy · Firewall · NFT · Docker
 
@@ -216,7 +216,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/boyang-hu/vps-quench/refs/he
 
 改名向导要求被改名账号事先具备有效 SSH 公钥；文件缺失、为空或校验失败时，提示目标账号、路径及“用户管理 → 5 管理用户公钥”入口。添加自己的公钥并验证该账号登录后，退出它的全部会话，再从独立维护账号执行改名。向导不会自动复制 root/临时维护账号的公钥，也不会为此开启密码登录。
 
-cloud-init 的 `chpasswd.users[].name` 密码策略引用也可同步迁移：使用 YAML 结构解析，只替换目标账号的名字，密码、`type`、`expire`、其他用户、注释及排版保持原样，不运行 `chpasswd` 或重新执行 cloud-init。此项需要 `python3-yaml`（cloud-init 环境通常已有）；缺少时在修改账号前停止并提示。重复字段/账号、目标名冲突、锚点/别名和不支持的结构仍需人工核对，报错不输出密码内容。允许标准的 `/var/lib/cloud/instance → instances/<实例ID>` 目录链接，在预览中记录真实目标，确认或恢复期间目标/内容变化时停止；其他符号链接不自动接管。本机缓存修改不会更新供应商原始模板或 seed，重新初始化/重建前仍需同步核对。顶层 `users:` 创建账号列表不在这项密码策略迁移范围内。
+**已禁用的 cloud-init 实例缓存（V0.1.22）：** 改名时，若 `/etc/cloud/cloud-init.disabled` 是权限安全、归 root 所有的普通文件，且 `cloud-init status --long` 确认已禁用（若有 `boot_status_code`，须为 `disabled-by-marker-file`），向导会原样保留 `/var/lib/cloud/instance/` 下的 `user-data.txt` 和 `vendor-data.txt`，包括其中的密码策略。发现旧用户名时只显示文件名和引用行数。请先核对厂商初始化脚本和业务配置，输入 `y` 确认保留缓存（默认取消），再按提示输入完整改名确认语。执行前再次核对禁用状态、实例路径与内容。标记不安全、状态冲突或无法核实时停止。此例外不适用于 `/etc/cloud`、sudo、SSH、systemd 等配置。以后若重新启用 cloud-init 或重建实例，应先核对缓存与服务商原始模板中的旧用户名。
+
+正常启用时，cloud-init 的 `chpasswd.users[].name` 密码策略引用也可同步迁移：使用 YAML 结构解析，只替换目标账号的名字，密码、`type`、`expire`、其他用户、注释及排版保持原样，不运行 `chpasswd` 或重新执行 cloud-init。此项需要 `python3-yaml`（cloud-init 环境通常已有）；缺少时在修改账号前停止并提示。重复字段/账号、目标名冲突、锚点/别名和不支持的结构仍需人工核对，报错不输出密码内容。允许标准的 `/var/lib/cloud/instance → instances/<实例ID>` 目录链接，在预览中记录真实目标，确认或恢复期间目标/内容变化时停止；其他符号链接不自动接管。本机缓存修改不会更新供应商原始模板或 seed，重新初始化/重建前仍需同步核对。顶层 `users:` 创建账号列表不在这项密码策略迁移范围内。
 
 执行时暂时设置账户过期以阻止新的 PAM 登录，结束后恢复原过期策略；失败尝试逆向恢复并核对，不会整份覆盖 passwd/shadow 数据库。记录和敏感备份位于仅 root 可访问的 `/var/lib/quench/user-rename`；恢复未确认/进程被强杀时保留现场并阻止新的改名，在菜单 `4` 查看、`5` 从独立维护会话尝试恢复。没有计时自动回滚，不替代供应商快照与救援控制台；请保留独立维护连接，直至新账号验证成功。临时账号用于迁移而非运行业务，日志和审计记录会保留。
 
@@ -777,6 +779,7 @@ BBR、FQ、tc 与 initcwnd 由 `src/modules/bbr.sh` 管理；`src/modules/bbr-me
 
 | 版本 | Quench 主要变更 |
 |------|----------------|
+| **V0.1.22** | 修复已禁用的 cloud-init 实例缓存阻止用户改名的问题。核对禁用标记和状态，单独确认后保留缓存，执行前复核并继续检查系统配置。 |
 | **V0.1.21** | 修复删除公钥保护范围过宽：仍有多把公钥时允许逐把删除，仅在会删掉最后一把、且是最后一个可接管管理员、密码登录关闭时拦截并提示先添加并验证新公钥；补充 5 项公钥删除保护测试。 |
 | **V0.1.20** | 创建 sudo/wheel 管理员时默认询问免密 sudo（默认 Y）；登录密码作为独立 VNC/控制台应急通道，普通 sudo 下无密码强制设置，免密下可选设置并明确警告；新增 7 项创建流程矩阵测试。 |
 | **V0.1.19** | 网络调优新增 `e` 参数演练及 `c` sysctl 来源/冲突报告，菜单入口保持只读；常用软件安装逐包核实结果，APT 在健康检查及确认后仅重试未安装项一次；新增 27 项回归测试，实测流程与 TCP 参数保持不变。 |

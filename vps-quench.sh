@@ -2,7 +2,7 @@
 # 由 build.sh 从 src/ 生成；请修改模块源码后重新构建发行脚本。
 
 # ============================================================
-#  Quench V0.1.21 — VPS 初始化与管理工具
+#  Quench V0.1.22 — VPS 初始化与管理工具
 #  作者：Boyang
 #
 #  项目说明：
@@ -13,6 +13,7 @@
 #  - 提供受控的系统/软件包更新与独立 Debian 大版本升级向导（不自动重启）
 #
 #  发布版本：
+#  V0.1.22: 用户改名时核对 cloud-init 禁用标记与运行状态，单独确认后保留实例缓存；执行前复核状态与缓存，其他配置仍严格检查。
 #  V0.1.21: 修复删除公钥保护范围过宽，仍有多把公钥时允许逐把删除，仅在会删掉最后一把且是最后一个可接管管理员、密码登录关闭时拦截；补充 5 项公钥删除保护测试。
 #  V0.1.20: 创建 sudo/wheel 管理员默认询问免密 sudo（默认 Y）；登录密码作为独立 VNC/控制台应急通道单独处理，普通 sudo 下无密码强制设置，免密下可选设置并明确警告；新增 7 项创建流程矩阵测试。
 #  V0.1.19: 新增只读 TCP 参数演练与 sysctl 配置来源/冲突报告；常用软件安装逐包核验，APT 健康检查通过后可确认仅重试未安装项一次；保留现有实测调优与 TCP 参数。
@@ -626,7 +627,7 @@ vis_len() {
 BOX_W=64
 UI_COMPACT=0
 APP_UI_TITLE="VPS INIT/MANAGEMENT TOOLS"
-APP_VERSION="V0.1.21"
+APP_VERSION="V0.1.22"
 APP_AUTHOR="Boyang"
 
 # 一屏菜单会调用本函数约 20 次。原来每次都 fork 一个 grep 判断格式、
@@ -3117,13 +3118,33 @@ class Rename:
         except (yaml.YAMLError, ValueError, RecursionError):
             raise RenameError('无法安全迁移 cloud-init chpasswd.users：%s；请检查 YAML 结构、重复字段、锚点/别名或目标账号冲突（不输出敏感内容）' % rel) from None
 
+    def cloud_disabled(self):
+        # A persistent, trusted marker and the current boot must agree. Never
+        # interpret a missing CLI, an error or a transient state as disabled.
+        marker = self.p('/etc/cloud/cloud-init.disabled')
+        if not marker.exists() and not marker.is_symlink():
+            return False
+        self.plain(marker.parent.parent, directory=True, owned=True)
+        self.plain(marker.parent, directory=True, owned=True)
+        self.plain(marker, owned=True)
+        try:
+            status = self.run('cloud-init', 'status', '--long')
+        except (RenameError, OSError, subprocess.SubprocessError, UnicodeError):
+            raise RenameError('无法核实 cloud-init 禁用状态，请检查 cloud-init status --long') from None
+        states = [s.partition(':')[2].strip() for s in status.splitlines() if s.startswith('status:')]
+        codes = [s.partition(':')[2].strip() for s in status.splitlines() if s.startswith('boot_status_code:')]
+        if states != ['disabled'] or (codes and codes != ['disabled-by-marker-file']):
+            raise RenameError('cloud-init 状态与禁用标记不一致，请核对后重试')
+        return True
+
     def references(self, old, new, group=False, skip=None):
         """Simple ALL sudo rules, default_user.name and chpasswd.users[].name migrate.
-        Everything else naming the account in these known locations blocks.
+        Disabled instance caches require acknowledgement. Other unknown references block.
         This is deliberately not a promise to discover arbitrary app databases.
         """
         token = re.compile(r'(?<![\w-])' + re.escape(old) + r'(?![\w-])')
         patches, inventory, blocked = [], {}, []
+        disabled = None
         roots = ['/etc/sudoers', '/etc/sudoers.d', '/etc/ssh/sshd_config', '/etc/ssh/sshd_config.d',
                  '/etc/subuid', '/etc/subgid',
                  '/etc/cloud/cloud.cfg', '/etc/cloud/cloud.cfg.d', '/etc/systemd/system',
@@ -3163,6 +3184,17 @@ class Rename:
             data = path.read_bytes()
             inventory[rel] = hashlib.sha256(data).hexdigest()
             text = data.decode('utf-8', errors='replace')
+            # Keep both cache files byte-for-byte, even chpasswd entries.
+            # Their resolved targets and hashes above are still checked at apply.
+            if cloud_cache and old != new and old in text:
+                if disabled is None:
+                    disabled = self.cloud_disabled()
+                if disabled:
+                    hits = sum(1 for line in text.splitlines() if not line.lstrip().startswith('#')
+                               and token.search(line) and not self.cloud_storage_command(line))
+                    if hits:
+                        inventory.setdefault('retained-cache', {})[rel] = hits
+                    continue
             cloud_file = rel.startswith('/etc/cloud/') or cloud_cache
             name_changes = self.cloud_chpasswd_names(text, old, new, rel) if cloud_file else {}
             if rel in ('/etc/subuid', '/etc/subgid') and old != new and any(l.split(':')[0] == new for l in text.splitlines()):
@@ -3291,6 +3323,11 @@ class Rename:
             print('迁移配置：%s → %s' % (patch['path'], patch['target']))
         if any('cloud_path' in patch for patch in patches):
             print('仅同步本机 cloud-init 缓存；供应商原始模板/seed 不会随之改动，重新初始化前需同步核对。')
+        if 'retained-cache' in inventory:
+            print('警告：cloud-init 已禁用，以下实例缓存将保留旧用户名，不会改写。')
+            for rel, hits in inventory['retained-cache'].items():
+                print('保留缓存：%s（%d 行引用）' % (rel, hits))
+            print('请核对厂商初始化脚本和业务配置。重新启用 cloud-init 或重建前，需核对原始模板和缓存。')
         print('记录：' + rec['id'])
         return rec['id']
 
@@ -3399,11 +3436,13 @@ class Rename:
         rec['status'] = 'rolled-back'
         self.save(rec)
 
-    def apply(self, ident, actor):
+    def apply(self, ident, actor, keep_cache='n'):
         rec = self.load(ident)
         self.pending(ident)
         if rec['status'] != 'prepared' or actor in (rec['old'], rec['new']):
             raise RenameError('记录状态或当前会话不允许执行')
+        if 'retained-cache' in rec['inventory'] and keep_cache != 'y':
+            raise RenameError('尚未确认保留已禁用的 cloud-init 实例缓存')
         if self.account(rec['old']) != rec['account'] or self.fingerprint() != rec['database']:
             raise RenameError('确认期间账户数据库变化，请重新生成计划')
         if self.entry(rec['new']) or self.entry(rec['new'], 'group') or self.keys(rec['account']) != rec['keys']:
@@ -3662,7 +3701,7 @@ quench_rename_supported() {
 }
 
 quench_rename_change() (
-    local ACTION="$1" ACTOR OLD NEW MOVE PLAN IDENT KEY TOKEN RC=0
+    local ACTION="$1" ACTOR OLD NEW MOVE PLAN IDENT KEY TOKEN RC=0 KEEP_CACHE=n
     quench_rename_supported || return 1
     ACTOR=$(user_current_actor)
     txn_write_begin "用户改名向导：$ACTION" || return 1
@@ -3678,10 +3717,14 @@ quench_rename_change() (
             PLAN=$(quench_rename_engine plan "$OLD" "$NEW" "$MOVE" "$ACTOR") || return 1
             printf '%s\n' "$PLAN"
             IDENT=$(printf '%s\n' "$PLAN" | sed -n 's/^记录：//p')
+            if [[ "$PLAN" == *"保留缓存："* ]]; then
+                ui_read_yes_no KEEP_CACHE "已核对相关脚本，保留上述缓存并继续改名？(y/N): " n || return 0
+                [ "$KEEP_CACHE" = y ] || { info "已取消"; return 0; }
+            fi
             warn "请确认这是新机器或已核对业务配置；无法扫描应用数据库、远程配置或任意自定义脚本中的用户名引用"
             read -rp "已从独立维护账号操作；输入 RENAME $OLD TO $NEW 确认: " TOKEN || return 0
             [ "$TOKEN" = "RENAME $OLD TO $NEW" ] || { info "已取消"; return 0; }
-            quench_rename_engine apply "$IDENT" "$ACTOR" || RC=$?
+            quench_rename_engine apply "$IDENT" "$ACTOR" "$KEEP_CACHE" || RC=$?
             ;;
         prepare)
             OLD=$(user_select no "选择需要保留/改名的原账号") || return 0

@@ -81,6 +81,8 @@ class Fixture(Rename):
         return result
 
     def fake_run(self, args):
+        if args == ('cloud-init', 'status', '--long'):
+            return self.cloud_status
         if args[0] == 'getent':
             rows = self.rows(args[1])
             if len(args) == 3:
@@ -400,6 +402,116 @@ class Tests(unittest.TestCase):
                     '    - name: someone\n      password: "unrelated-secret"\n      type: text\n')
         self.e.put(rel, text, 0o600)
         return rel, text
+
+    def disabled_cache(self):
+        self.e.put('/etc/cloud/cloud-init.disabled', '')
+        self.e.cloud_status = 'status: disabled\nextended_status: disabled\nboot_status_code: disabled-by-marker-file\n'
+        vendor, original = self.chpasswd_fixture(linked=True)
+        user = '/var/lib/cloud/instance/user-data.txt'
+        data = ('#cloud-config\nusers:\n  - name: alice\nwrite_files:\n  - path: /usr/local/sbin/firstboot.sh\n'
+                '    content: |\n      U=alice; P=fixture-secret\n      # login as alice\n      chgrp alice /srv/radio\n')
+        self.e.put(user, data, 0o600)
+        return {user: data, vendor: original}
+
+    def test_disabled_cache_ack_required_and_no_secrets(self):
+        files = self.disabled_cache()
+        ident = self.plan()
+        rec = self.e.load(ident)
+        self.assertEqual(rec['inventory']['retained-cache'], dict(zip(files, [3, 1])))
+        for rel in files:
+            self.assertIn('保留缓存：' + rel, self.out.getvalue())
+        self.assertNotIn('fixture-secret', self.out.getvalue())
+        self.assertFalse(any(p['path'] in files for p in rec['patches']))
+        with self.assertRaisesRegex(RenameError, '尚未确认'):
+            self.e.apply(ident, 'root')
+        self.assertFalse(any(c[0] == 'usermod' for c in self.e.calls))
+        self.e.apply(ident, 'root', 'y')
+        self.assertEqual(self.e.account('boyang')['uid'], 1000)
+        self.assertIn('boyang ALL=', self.e.p('/etc/sudoers.d/90-cloud-init-users').read_text())
+        self.assertIn('name: boyang', self.e.p('/etc/cloud/cloud.cfg').read_text())
+        for rel, data in files.items():
+            self.assertEqual(self.e.p(rel).read_bytes(), data.encode())
+
+    def test_cache_prompt_requires_both_confirmations(self):
+        # Exercise the shipped UI with fake account operations and real input parsing.
+        shell = r"""
+            export QUENCH_TEST_MODE=1
+            source ./vps-quench.sh
+            quench_rename_supported() { return 0; }
+            user_current_actor() { echo maint; }
+            user_select() { echo alice; }
+            txn_write_begin() { return 0; }
+            txn_write_end() { return 0; }
+            audit_action() { return 0; }
+            quench_rename_engine() {
+                case "$1" in
+                    plan) printf '%s\n' "$PREVIEW" '记录：rename-123456789abc' ;;
+                    apply) echo "APPLIED $*" ;;
+                esac
+            }
+            quench_rename_change rename
+        """
+        for preview, answers, expected in (
+            ('保留缓存：user-data.txt', '', None),
+            ('保留缓存：user-data.txt', '\nRENAME alice TO boyang\n', None),
+            ('保留缓存：user-data.txt', 'y\nwrong\n', None),
+            ('保留缓存：user-data.txt', 'y\nRENAME alice TO boyang\n', 'y'),
+            ('普通预览', 'RENAME alice TO boyang\n', 'n'),
+        ):
+            with self.subTest(preview=preview, answers=answers):
+                result = subprocess.run(['bash', '-c', shell], cwd=ROOT, capture_output=True,
+                                        input='boyang\n\n' + answers, text=True, timeout=10, check=True,
+                                        env=dict(os.environ, PREVIEW=preview))
+                self.assertIn('记录：rename-', result.stdout)
+                if expected:
+                    self.assertIn('APPLIED apply rename-123456789abc maint ' + expected, result.stdout)
+                else:
+                    self.assertNotIn('APPLIED', result.stdout)
+
+    def test_disabled_cache_unchanged_on_rollback(self):
+        files = self.disabled_cache()
+        ident = self.plan()
+        self.e.after_failure = ('usermod', '-l')
+        with self.assertRaises(RenameError): self.e.apply(ident, 'root', 'y')
+        self.assert_original(ident)
+        for rel, data in files.items():
+            self.assertEqual(self.e.p(rel).read_bytes(), data.encode())
+
+    def test_disabled_cache_rechecked_before_apply(self):
+        files = self.disabled_cache()
+        ident = self.plan()
+        status = self.e.cloud_status
+        for invalid in ('status: running\n', '', 'status: disabled\nboot_status_code: enabled-by-generator\n'):
+            self.e.cloud_status = invalid
+            with self.assertRaisesRegex(RenameError, '禁用标记'): self.e.apply(ident, 'root', 'y')
+        self.e.cloud_status = status
+        self.e.failure = ('cloud-init',)
+        with self.assertRaisesRegex(RenameError, '无法核实'): self.e.apply(ident, 'root', 'y')
+        marker = self.e.p('/etc/cloud/cloud-init.disabled')
+        marker.unlink()
+        with self.assertRaisesRegex(RenameError, '引用了旧用户名'): self.e.apply(ident, 'root', 'y')
+        self.e.put('/etc/cloud/cloud-init.disabled', '')
+        user = next(iter(files))
+        self.e.put(user, files[user] + '# external edit\n')
+        with self.assertRaisesRegex(RenameError, '配置变化'): self.e.apply(ident, 'root', 'y')
+        self.assertFalse(any(c[0] == 'usermod' for c in self.e.calls))
+
+    def test_disabled_cache_does_not_exempt_active_configs(self):
+        self.disabled_cache()
+        for rel in ('/etc/cloud/cloud.cfg.d/users.cfg', '/etc/systemd/system/app.service',
+                    '/etc/sudoers.d/custom', '/etc/ssh/sshd_config.d/allow.conf', '/etc/cron.d/app'):
+            self.e.put(rel, 'owner: alice\n')
+            with self.assertRaisesRegex(RenameError, rel): self.plan()
+            self.e.p(rel).unlink()
+
+    def test_unsafe_disable_marker_refused(self):
+        self.disabled_cache()
+        marker = self.e.p('/etc/cloud/cloud-init.disabled')
+        marker.chmod(0o666)
+        with self.assertRaisesRegex(RenameError, '权限不安全'): self.plan()
+        marker.unlink()
+        marker.symlink_to('cloud.cfg')
+        with self.assertRaisesRegex(RenameError, '符号链接'): self.plan()
 
     def test_chpasswd_username_only_migrates_preserving_bytes(self):
         for linked in (False, True):
